@@ -171,51 +171,114 @@ class GemmaBaselineAdapter(ModelAdapter):
 
 class CustomLLMAdapter(ModelAdapter):
     """
-    Adapter interface for Member 1's custom-trained model.
+    Adapter for Member 1's custom-trained CausalTransformerLM.
 
-    ┌─────────────────────────────────────────────────────────────┐
-    │  NOT YET IMPLEMENTED — WAITING ON MEMBER 1                  │
-    │                                                             │
-    │  When Member 1 delivers their model, implement this class:  │
-    │  1. Set model_path to their checkpoint directory            │
-    │  2. Implement load() using their model class                │
-    │  3. Implement generate() using their inference interface    │
-    │  4. Set is_baseline to False                                │
-    └─────────────────────────────────────────────────────────────┘
+    Connects CorrectionEngine to Member 1's inference interface
+    (LLMInference.from_checkpoint -> CausalTransformerLM + BPETokenizer).
 
-    Expected Member 1 deliverables:
-        - A model class in src/core_llm/model/
-        - A tokenizer in src/core_llm/tokenizer/
-        - A checkpoint in checkpoints/ or a HuggingFace model ID
-        - An inference interface in src/core_llm/inference/
-
-    This adapter will wrap their interface to satisfy the ModelAdapter
-    contract used by CorrectionEngine.
+    Config keys:
+        custom_model_path (str):   Path to correction checkpoint (.pt file)
+        tokenizer_path    (str):   Optional tokenizer path override
+        device            (str):   'cpu' or 'cuda' (default: auto-detect)
+        max_new_tokens    (int):   Maximum new tokens to generate (default: 64)
+        temperature       (float): Sampling temperature (default: 0.0 = greedy)
+        top_k             (int):   Top-k sampling filter (default: None)
     """
 
-    def __init__(self, config: Dict[str, Any]):
-        self.config = config
-        self._model_path = config.get("custom_model_path", None)
+    def __init__(self, config: Optional[Dict[str, Any]] = None):
+        self.config = config or {}
+        self._model_path = self.config.get("custom_model_path", None)
+        self._tokenizer_path = self.config.get(
+            "tokenizer_path",
+            "src/core_llm/tokenizer/tokenizer.model",
+        )
+        self._device_str = self.config.get("device", None)
+        self._max_new_tokens = self.config.get("max_new_tokens", 64)
+        self._temperature = self.config.get("temperature", 0.0)
+        self._top_k = self.config.get("top_k", None)
+        self._llm = None
 
     def load(self) -> None:
-        raise NotImplementedError(
-            "CustomLLMAdapter is not yet implemented. "
-            "Member 1's model architecture (src/core_llm/) has not been delivered. "
-            "Use GemmaBaselineAdapter or MockAdapter until Member 1's code is available."
-        )
+        """
+        Load Member 1's model from checkpoint using LLMInference.
+
+        Raises:
+            RuntimeError:       If custom_model_path is not configured or loading fails.
+            FileNotFoundError:  If checkpoint or tokenizer file is missing.
+        """
+        if self._model_path is None:
+            raise RuntimeError(
+                "CustomLLMAdapter: 'custom_model_path' is not set in config.\n"
+                "Set config['custom_model_path'] to the path of the correction checkpoint.\n"
+                "Example: 'src/core_llm/checkpoints/correction_model.pt'"
+            )
+
+        try:
+            import torch
+            from src.core_llm.inference.generate import LLMInference
+        except ImportError as e:
+            raise RuntimeError(
+                f"Failed to import Member 1's inference interface: {e}\n"
+                "Ensure src/core_llm/ is properly installed."
+            )
+
+        device = self._device_str or ("cuda" if torch.cuda.is_available() else "cpu")
+
+        try:
+            self._llm = LLMInference.from_checkpoint(
+                checkpoint_path=self._model_path,
+                tokenizer_path=self._tokenizer_path,
+                device=device,
+            )
+        except FileNotFoundError as e:
+            raise FileNotFoundError(
+                f"CustomLLMAdapter: checkpoint or tokenizer not found.\n{e}"
+            )
+        except (KeyError, ValueError) as e:
+            raise RuntimeError(
+                f"CustomLLMAdapter: failed to load Member 1 model.\n{e}"
+            )
 
     def generate(self, prompt: str, **kwargs) -> str:
-        raise NotImplementedError(
-            "CustomLLMAdapter.generate() requires Member 1's inference interface."
+        """
+        Generate text using Member 1's LLMInference.
+
+        Args:
+            prompt: The formatted correction prompt string.
+            **kwargs: Optional overrides for max_new_tokens, temperature, top_k.
+
+        Returns:
+            Generated text string (prompt excluded).
+
+        Raises:
+            RuntimeError: If load() has not been called successfully.
+        """
+        if self._llm is None:
+            raise RuntimeError(
+                "CustomLLMAdapter: model is not loaded. Call load() first."
+            )
+
+        max_new_tokens = kwargs.get("max_new_tokens", self._max_new_tokens)
+        temperature = kwargs.get("temperature", self._temperature)
+        top_k = kwargs.get("top_k", self._top_k)
+
+        return self._llm.generate(
+            text=prompt,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            stop_at_eos=True,
         )
 
     def is_loaded(self) -> bool:
-        return False
+        """Returns True if the model has been successfully loaded."""
+        return self._llm is not None
 
     @property
     def model_id(self) -> str:
-        return self._model_path or "custom-llm (not configured)"
+        return f"member1-custom-llm ({self._model_path})"
 
     @property
     def is_baseline(self) -> bool:
+        """Always False — this is Member 1's custom model, not a baseline."""
         return False
