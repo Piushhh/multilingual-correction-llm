@@ -12,3 +12,4 @@ pytest
 python-dotenv
 pyyaml
 Levenshtein
+easyocr>=1.7.0
