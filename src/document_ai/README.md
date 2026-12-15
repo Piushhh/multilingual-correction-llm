@@ -1,115 +1,136 @@
-# Member 2 — Document AI (OCR, Language, Domain, Reconstruction)
+# Document AI (Member 2)
 
-Converts raw document images and multi-page PDFs into structured, versioned data:
-- Preprocessed, deskewed, and quality-gated page images
-- Original-space bounding box coordinates for all text regions and constituent words
-- Column-aware line grouping and document reading order preservation
-- Per-region and document-level language identification (`en`, `hi`, `code_mixed`)
-- Calibrated 4-class domain classification (`deep_learning`, `computer_science`, `mathematics`, `general`) with confidence scores
-- Verified terminology database (150+ terms per domain) with fuzzy OCR-error detection and protected-term tagging
-- Post-correction document reconstruction with typography matching, Devanagari font rendering, and visual diff overlays
+Member 2's Document AI package provides **multilingual language & script detection**, **lightweight document domain classification**, and a **unified metadata interface** compatible with `src/integration/`, `src/correction/`, and `src/core_llm/`.
 
----
+## File Structure
 
-## Directory Architecture
-
-```
+```text
 src/document_ai/
-├── ocr/
-│   ├── preprocess.py       # Projection-profile deskew, PreprocessConfig, quality stats, Sauvola binarization
-│   ├── bbox.py             # Column-aware line grouping, reading order, IOU & bounding box math
-│   └── extract.py          # Tesseract extraction, original-space geometry mapping, word-level bboxes
+├── __init__.py                 # Public exports (DocumentAnalyzer, LanguageDetector, DomainClassifier, ...)
+├── metadata.py                 # Unified DocumentMetadata, OCRContext, DocumentAnalyzer, core_llm adapters
+├── README.md                   # This documentation
 ├── language/
-│   └── detector.py         # Script composition (Devanagari vs Latin) + deterministic langdetect
-├── domain/
-│   ├── classifier.py       # TF-IDF (word + char n-grams) + Calibrated LinearSVC classifier (v2)
-│   ├── train_classifier.py # Baseline training script
-│   └── terminology.py      # Terminology DB v2 (Hindi, aliases, fuzzy matching, protected terms)
-├── reconstruct/
-│   ├── __init__.py         # Public render_corrections API
-│   └── render.py           # Inpainting, font auto-fitting, Devanagari rendering, visual diff highlights
-├── evaluation/
-│   └── metrics.py          # CER/WER edit distance & language accuracy
-├── schemas.py              # Pydantic v1.0 interface schemas & DocumentAIBatchOutput
-└── pipeline.py             # Unified end-to-end pipeline (images & multi-page PDFs)
+│   ├── __init__.py
+│   ├── schemas.py              # BlockLanguageResult, DocumentLanguageResult, ScriptDistribution
+│   ├── script_detector.py      # Unicode script detection (Latin, Devanagari, Bengali, Other)
+│   └── language_detector.py    # Block-level & document-level LanguageDetector + config
+└── domain/
+    ├── __init__.py
+    ├── schemas.py              # DomainClassificationResult, DocumentCharacteristics
+    ├── features.py             # Structural & lexical feature extraction from OCR text
+    └── classifier.py           # Lightweight multilingual DomainClassifier + extensible CategoryRule
 ```
 
----
+## Installation Requirements
 
-## Key Capabilities & Engineering Hardening
+Uses the project's existing dependencies (`pydantic` and Python 3.10+ standard library). No external APIs or large pretrained model weights are required.
 
-### 1. Robust Deskewing & Quality Gating (`src/document_ai/ocr/preprocess.py`)
-- **Projection-Profile Deskewing:** Replaced unbounded `minAreaRect` with horizontal projection-profile maximization across $[-10^\circ, +10^\circ]$ at $0.25^\circ$ resolution, reducing residual angular skew across all test angles to $\le \pm 0.25^\circ$.
-- **Image Quality Gating:** Computes $P_1/P_{99}$ dynamic range and 95th-percentile tile illumination variance to dynamically activate CLAHE and adaptive binarization only on compromised pages, preventing degradation of clean scans.
-- **Sauvola Binarization:** Integrates local windowed variance thresholding for unevenly lit camera captures.
-
-### 2. Original-Space Coordinate Guarantee (`GeometryTransform`)
-- Normalization/rescaling and deskew warp operations are tracked in a reversible `GeometryTransform`.
-- All output bounding boxes (`bbox` and `words[].bbox`) are inverted back to original image space, ensuring downstream visual renderers and UI overlays align perfectly with unedited originals.
-
-### 3. Layout-Aware Line Grouping (`src/document_ai/ocr/bbox.py`)
-- Multi-column reading order detection guards against horizontal merging across column gutters.
-- Preserves word-level bounding boxes and confidence scores in the output payload.
-
-### 4. Domain Classifier v2 (`src/document_ai/domain/classifier.py`)
-- Trained natively with `scikit-learn 1.6.1` on 722 balanced multilingual training samples (46.0% Hindi/code-mixed).
-- Uses combined word n-grams (1-2) and character n-grams (3-5) with sublinear TF scaling.
-- Calibrated `LinearSVC` achieves 100% test accuracy and 1.0000 macro F1 across `deep_learning`, `computer_science`, `mathematics`, and `general`.
-- Low-confidence predictions ($<0.40$) gracefully abstain to `"general"`.
-
-### 5. Terminology Database v2 (`data/terminology/`)
-- $\ge 150$ verified technical terms per domain with Devanagari translations, common aliases, and `protected` flags.
-- `find_protected_terms(text)` identifies domain-critical terminology that LLM correction prompts must preserve.
-- Fuzzy matching via `rapidfuzz` catches subtle OCR misspellings on specialized domain vocabulary.
-
-### 6. Corrected Document Image Reconstruction (`src/document_ai/reconstruct/`)
-- Replaces corrupted text regions on original documents using estimated perimeter background inpainting.
-- Automatically selects system fonts (`mangal.ttf`, `aparaj.ttf`, `arial.ttf`) and scales font size to fit bounding boxes.
-- Supports Devanagari script rendering and optional visual diff boundary highlighting.
-
-### 7. Multi-Page PDF Processing & Integration Contract
-- `process_pdf(pdf_path)` renders pages via PyMuPDF at customizable DPI and produces `DocumentAIBatchOutput`.
-- `DocumentAIAdapter` seamlessly transforms batch outputs into integration `OCRDocument` contracts.
-
----
-
-## Quickstart & CLI Commands
-
-### 1. Run Pipeline on Single Image
+For running tests:
 ```bash
-python -m src.document_ai.pipeline path/to/page.png --page-id sample_01
+pip install -r requirements.txt
 ```
 
-### 2. Run Pipeline on Multi-Page PDF
+## Supported Languages & Scripts
+
+- **Languages**:
+  - `en` (English)
+  - `hi` (Hindi)
+  - `bn` (Bengali)
+  - `en+hi` (English + Hindi, including script-mixed and Romanized Hinglish)
+  - `en+bn` (English + Bengali)
+  - `hi+bn` (Hindi + Bengali)
+  - `en+hi+bn` (English + Hindi + Bengali)
+  - `other` (non-Latin/Devanagari/Bengali alphabetic scripts)
+  - `unknown` (empty text, numbers/symbols only, single-character or low-evidence input)
+- **Scripts**: `latin`, `devanagari`, `bengali`, `other`, `unknown`
+
+## Classification Categories
+
+- `forms` — application/registration forms, key-value fields, checkboxes, blank placeholders
+- `receipts` — POS receipts, cashier/payment totals, itemized store bills
+- `invoices` — tax invoices, `Bill To` / `Ship To`, GSTIN, due dates, itemized charges
+- `letters` — salutations, subject lines, prose body, sign-offs
+- `identity` — Aadhaar, PAN, Passport, Voter ID, Driving License, DOB/ID number patterns
+- `general` — general prose or technical documents without specialized layout markers
+- `unknown` — empty, numeric-only, or insufficient text
+
+## Main Classes & Functions
+
+- **`LanguageDetector`** (`src/document_ai/language/language_detector.py`)
+  - `detect_block(text, block_id="", ocr_confidence=None) -> BlockLanguageResult`
+  - `detect_document(document, document_id="") -> DocumentLanguageResult`
+  - `register_script_language(script, language_code)` for extending script-to-language mappings.
+- **`ScriptDetector`** (`src/document_ai/language/script_detector.py`)
+  - `analyze(text) -> ScriptAnalysis`
+- **`DomainClassifier`** (`src/document_ai/domain/classifier.py`)
+  - `classify(document) -> DomainClassificationResult`
+  - `register_category(CategoryRule(...))` for adding custom categories.
+- **`DocumentAnalyzer`** (`src/document_ai/metadata.py`)
+  - `analyze(document, document_id="") -> DocumentMetadata`
+  - `prepare_core_llm_input(text, metadata=None) -> Dict[str, Any]`
+- **`build_document_metadata(...)`** (`src/document_ai/metadata.py`)
+  - Safely combines optional `DocumentLanguageResult` and `DomainClassificationResult`.
+
+## Input & Output Schemas
+
+All detectors accept:
+1. Plain text (`str`)
+2. List/sequence of strings or block dicts (`[{"block_id": ..., "text": ..., "confidence": ...}]`)
+3. Raw OCR dict (`{"document_id": ..., "pages": [{"page_number": 1, "blocks": [...]}]}`)
+4. `src.integration.contracts.OCRDocument` instances
+
+Key output models:
+- `BlockLanguageResult`: `primary_language`, `secondary_languages`, `detected_language`, `primary_script`, `detected_scripts`, `language_distribution`, `script_distribution`, `is_multilingual`, `is_code_mixed`, `confidence`, `ocr_confidence`, `notes`.
+- `DocumentLanguageResult`: document-level aggregation + `block_count` + `block_results`.
+- `DomainClassificationResult`: `domain`, `confidence`, `alternatives`, `matched_keywords`, `matched_patterns`, `characteristics`, `scores`.
+- `DocumentMetadata`: combines `document_category`, `classification_confidence`, `primary_language`, `secondary_languages`, `detected_scripts`, `language_distribution`, `script_distribution`, `document_characteristics`, and `ocr_context`.
+
+## Usage Examples
+
+```python
+from src.document_ai import DocumentAnalyzer
+
+analyzer = DocumentAnalyzer()
+
+raw_ocr = {
+    "document_id": "doc_001",
+    "pages": [
+        {
+            "page_number": 1,
+            "blocks": [
+                {"block_id": "b1", "text": "TAX INVOICE", "bbox": [0, 0, 100, 20], "confidence": 0.95},
+                {"block_id": "b2", "text": "कुल राशि: ₹ 1500.00", "bbox": [0, 30, 150, 50], "confidence": 0.89},
+            ],
+        }
+    ],
+}
+
+metadata = analyzer.analyze(raw_ocr)
+print(metadata.document_category)    # "invoices"
+print(metadata.detected_language)    # "en+hi"
+print(metadata.detected_scripts)     # ["devanagari", "latin"]
+```
+
+## Integration Instructions
+
+1. **With `src/integration/pipeline.py` & `DomainAdapter`**:
+   ```python
+   domain_payload = metadata.to_domain_payload()  # {"domain": ..., "confidence": ..., "alternatives": ...}
+   corrected = pipeline.process_document(raw_ocr, domain_payload)
+   ```
+2. **With `src/correction/inference.py` (`CorrectionEngine`)**:
+   ```python
+   req = metadata.to_correction_request(block_text)
+   result = engine.correct(req)
+   ```
+3. **With `src/core_llm/`**:
+   ```python
+   core_payload = analyzer.prepare_core_llm_input(block_text, metadata)
+   # Safely handles metadata=None as well
+   ```
+
+## Testing Commands
+
 ```bash
-python -m src.document_ai.pipeline path/to/document.pdf --pdf --page-id doc_01
+python -m pytest tests/test_language_detection.py tests/test_domain_classification.py tests/test_document_ai_integration.py -v
 ```
-
-### 3. Reconstruct Corrected Document Image
-```bash
-python -m src.document_ai.reconstruct.render \
-    --image path/to/original.png \
-    --corrections path/to/corrections.json \
-    --out path/to/reconstructed.png
-```
-
-### 4. Run Benchmark Evaluations & Ablations
-```bash
-# OCR Preprocessing Ablation
-python -m src.evaluation.ocr_evaluation
-
-# Domain Classifier Training & Evaluation
-python scripts/retrain_domain_classifier.py
-
-# Language Detection Evaluation
-python scripts/eval_language_detection.py
-```
-
----
-
-## Testing & Verification
-The full test suite covers all components:
-```bash
-python -m pytest
-```
-Output: **114 passed, 2 skipped (requiring live Tesseract), 0 failures**.
