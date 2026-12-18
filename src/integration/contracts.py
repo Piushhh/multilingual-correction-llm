@@ -6,6 +6,7 @@ class OCRBlock(BaseModel):
     text: str
     bbox: List[int]
     confidence: float
+    language: str = "unknown"
     
 class OCRPage(BaseModel):
     page_number: int
