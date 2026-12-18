@@ -125,3 +125,81 @@ def test_correct_missing_text(client):
     """Correction endpoint requires the 'text' field."""
     response = client.post("/correct", json={"language": "en"})
     assert response.status_code == 422  # Pydantic validation error
+
+
+# ── POST /correct/document-image ────────────────────────────────────
+
+
+def test_correct_document_image_mock(client):
+    """Document-image endpoint corrects OCR blocks, renders image, and preserves baseline/mock flags."""
+    import base64
+    import io
+    import json
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", (360, 140), color=(250, 248, 240))
+    draw = ImageDraw.Draw(img)
+    draw.text((20, 25), "teh receipt", fill=(15, 15, 15))
+    draw.text((20, 85), "total 100", fill=(15, 15, 15))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+
+    ocr_payload = {
+        "document_id": "api_img_doc",
+        "pages": [
+            {
+                "page_number": 1,
+                "blocks": [
+                    {"block_id": "b1", "text": "teh receipt", "bbox": [15, 18, 200, 55], "confidence": 0.91},
+                    {"block_id": "b2", "text": "total 100", "bbox": [15, 78, 180, 115], "confidence": 0.97},
+                ],
+            }
+        ],
+    }
+    domain_payload = {"domain": "receipts", "confidence": 0.93}
+
+    response = client.post(
+        "/correct/document-image",
+        files={"image": ("receipt.png", buf, "image/png")},
+        data={
+            "ocr_payload": json.dumps(ocr_payload),
+            "domain_payload": json.dumps(domain_payload),
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["mock_mode"] is True
+    assert data["is_baseline"] is True
+    assert data["rendered_image_mime"] == "image/png"
+
+    blocks = data["corrected_document"]["pages"][0]["blocks"]
+    assert "the receipt" in blocks[0]["corrected_text"]
+    assert blocks[0]["language"] == "en"
+    assert blocks[0]["domain"] == "receipts"
+
+    rendered_bytes = base64.b64decode(data["rendered_image_base64"])
+    after = np.array(Image.open(io.BytesIO(rendered_bytes)).convert("RGB"))
+    before = np.array(img)
+    assert not np.array_equal(before[18:55, 15:200], after[18:55, 15:200])
+    assert np.array_equal(before[78:115, 15:180], after[78:115, 15:180])
+
+
+def test_correct_document_image_invalid_json(client):
+    """Invalid ocr_payload JSON returns HTTP 400."""
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (60, 60), color=(255, 255, 255)).save(buf, format="PNG")
+    buf.seek(0)
+
+    response = client.post(
+        "/correct/document-image",
+        files={"image": ("doc.png", buf, "image/png")},
+        data={"ocr_payload": "{not-valid-json"},
+    )
+    assert response.status_code == 400
+    assert "ocr_payload" in response.json()["detail"]
